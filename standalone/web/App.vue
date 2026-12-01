@@ -1473,6 +1473,8 @@ async function runLike(): Promise<void> {
         v-model="accounts"
         class="account-tabs"
         :animation="150"
+        :delay="150"
+        :delay-on-touch-only="true"
         handle=".account-tab-label"
         @end="saveAccountOrder"
       >
@@ -2134,6 +2136,7 @@ async function runLike(): Promise<void> {
 
 .account-bar {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: center;
   justify-content: space-between;
@@ -2142,7 +2145,7 @@ async function runLike(): Promise<void> {
 
 .account-tabs {
   display: flex;
-  flex: 1;
+  flex: 1 1 240px;
   gap: 6px;
   align-items: center;
   min-width: 0;
@@ -2189,6 +2192,7 @@ async function runLike(): Promise<void> {
 
 .account-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   flex: none;
 }
