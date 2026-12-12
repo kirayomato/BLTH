@@ -60,6 +60,8 @@ ACCOUNT_PREFIX = "/api/accounts/"
 LEGACY_STORAGE = ROOT / "data" / "storage.json"
 LEGACY_COOKIE = ROOT / "cookie.txt"
 DEFAULT_ACCOUNT = "默认"
+# 迁移只做一次：账号被全部删除后重启，旧配置不会再被复制回来（以点开头，扫描时自动跳过）
+MIGRATION_MARKER = ACCOUNTS_ROOT / ".migrated"
 
 # 定时重启是控制台级的全局设置：一份配置作用于全部账号，由控制台自己落盘。
 # 它不属于任务进程的 modules 配置，不能写进 storage.json（那里面只有任务进程能写）。
@@ -867,6 +869,20 @@ class Account:
         return status
 
 
+def delete_account_dir(directory: Path) -> bool:
+    """删除账号目录。
+
+    刚退出的任务进程在 Windows 上可能还占着 storage.json 的句柄，删不掉时短暂重试；
+    返回目录是否确实不存在。
+    """
+    for attempt in range(5):
+        shutil.rmtree(directory, ignore_errors=True)
+        if not directory.exists():
+            return True
+        time.sleep(0.2 * (attempt + 1))
+    return not directory.exists()
+
+
 class AccountManager:
     """扫描并管理 data/accounts/ 下的账号。"""
 
@@ -919,11 +935,15 @@ class AccountManager:
     def ensure_default(self) -> None:
         """首次启动时把旧的根目录单账号复制成默认账号，原文件保留不删。
 
-        只有当账号目录还不存在任何账号、且旧根目录确有配置时才迁移，避免覆盖用户自建目录。
+        只有当账号目录还不存在任何账号、且旧根目录确有配置时才迁移，避免覆盖用户自建目录；
+        迁移过就留下标记，账号删光后重启也不会再把旧配置复制回来。
         """
-        if not LEGACY_STORAGE.is_file():
+        if MIGRATION_MARKER.is_file():
             return
         if ACCOUNTS_ROOT.is_dir() and any(ACCOUNTS_ROOT.iterdir()):
+            MIGRATION_MARKER.write_text("", encoding="utf-8")
+            return
+        if not LEGACY_STORAGE.is_file():
             return
 
         target = ACCOUNTS_ROOT / DEFAULT_ACCOUNT
@@ -933,6 +953,7 @@ class AccountManager:
             shutil.copy2(LEGACY_COOKIE, target / "cookie.txt")
         else:
             (target / "cookie.txt").write_text("", encoding="utf-8")
+        MIGRATION_MARKER.write_text("", encoding="utf-8")
         print_line(
             "info",
             "[Console]",
@@ -974,12 +995,23 @@ class AccountManager:
         """更新账号 cookie 与身份信息；调用方随后重启进程让新 cookie 生效。"""
         account.update_cookie(cookie, uid, uname)
 
-    def remove(self, name: str) -> bool:
-        """停掉账号进程并从清单移除；账号目录保留，便于找回 cookie 等数据。"""
-        account = self.accounts.pop(name, None)
+    def remove(self, name: str) -> bool | None:
+        """停掉账号进程并删除其数据目录，见 ``delete_account_dir``。
+
+        - `True`：进程已停、目录已删，账号从清单移除
+        - `None`：账号不存在
+        - `False`：目录删不掉（多半是进程退出时文件句柄还没释放），账号保留在清单里待重试
+        """
+        account = self.accounts.get(name)
         if account is None:
-            return False
+            return None
+
+        # 必须先停进程再删目录：任务进程落盘时会按需重建自己的数据目录
         account.stop()
+        if not delete_account_dir(account.directory):
+            return False
+
+        del self.accounts[name]
         return True
 
 
@@ -1502,10 +1534,17 @@ class Handler(BaseHTTPRequestHandler):
             if rest != "":
                 self._send_json(404, {"error": "Not Found"})
                 return
-            if not self.accounts.remove(name):
+            removed = self.accounts.remove(name)
+            if removed is None:
                 self._send_json(404, {"error": f"账号不存在：{name}"})
                 return
+            if not removed:
+                self._send_json(
+                    500, {"error": f"账号「{name}」的数据目录被占用，删除失败，请稍后重试"}
+                )
+                return
             self.accounts.save_order()
+            print_line("info", "[Console]", f"已删除账号：{name}（数据目录一并删除）")
             self._send_json(200, {"removed": name})
             return
 

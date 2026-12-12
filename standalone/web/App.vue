@@ -270,9 +270,9 @@ async function removeCurrentAccount(): Promise<void> {
   }
   try {
     await ElMessageBox.confirm(
-      `会停止账号「${name}」的任务进程并从列表移除；其 cookie 与配置目录（data/accounts/${name}/）保留在磁盘上，之后可再手动放回。`,
-      '删除账号',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+      `会停止账号「${name}」的任务进程，并永久删除其数据目录 data/accounts/${name}/（含 cookie 与全部配置）。删除后无法恢复。`,
+      '永久删除账号',
+      { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' },
     )
   } catch {
     return
@@ -285,7 +285,7 @@ async function removeCurrentAccount(): Promise<void> {
       const data = (await response.json().catch(() => ({}))) as { error?: string }
       throw new Error(data.error ?? `HTTP ${response.status}`)
     }
-    ElMessage.success(`已删除账号「${name}」`)
+    ElMessage.success(`已删除账号「${name}」及其数据目录`)
     accounts.value = accounts.value.filter((item) => item.name !== name)
     currentAccount.value = ''
     const next = accounts.value[0]
