@@ -68,6 +68,11 @@ SCHEDULE_MAX_HOURS = 168
 SCHEDULE_DEFAULT_HOURS = 6
 # 调度线程的轮询间隔：到点判断不需要更细的粒度
 SCHEDULE_TICK_SECONDS = 5
+# 登录态轮询间隔：任务进程的用户信息只在启动与每日刷新时更新，
+# 这个粒度足够发现启动阶段的 cookie 失效，又不至于频繁打扰任务进程
+LOGIN_CHECK_SECONDS = 10
+# 单次登录态查询的超时：任务进程正在重启或卡住时不该拖住下一轮
+LOGIN_TIMEOUT = 3.0
 
 # 没有 dist-web 时使用的精简页
 FALLBACK_FILE = CONSOLE_DIR / "fallback.html"
@@ -776,17 +781,24 @@ class Account:
         self.logs = LogBuffer()
         self.control = ControlChannel()
         self.supervisor = Supervisor(command, cwd, self.logs, self.control)
+        # 任务进程最近一次报告的登录态，由后台线程定期刷新；None 表示未知
+        self.login: dict | None = None
         self.supervisor.set_env("BLTH_DATA_DIR", str(directory))
         self.supervisor.set_env("BLTH_COOKIE_FILE", str(directory / "cookie.txt"))
 
     def start(self) -> bool:
+        # 新进程的登录态要重新取，旧进程的结果不能留着提示
+        self.login = None
         return self.supervisor.start()
 
     def stop(self) -> None:
         self.supervisor.stop()
 
     def restart(self) -> bool:
-        return self.supervisor.try_restart()
+        started = self.supervisor.try_restart()
+        if started:
+            self.login = None
+        return started
 
     def update_cookie(self, cookie: str, uid: str, uname: str) -> None:
         """写入新 cookie 与身份信息；调用方负责在写入后重启进程。"""
@@ -797,11 +809,41 @@ class Account:
         write_account_meta(self.directory, uid, uname)
         self.uid, self.uname = uid, uname
 
+    def refresh_login(self) -> None:
+        """向任务进程查一次登录态并缓存，供页面判断是否在标签页上提示。
+
+        状态只有三种：``ok`` 已登录、``failed`` 登录失败（取不到用户信息或明确未登录）、
+        ``pending`` 还没轮到取用户信息；由任务进程给出，控制台只做兜底。任务进程不在
+        或控制通道未就绪时清空，避免拿旧进程的结果提示新进程。
+        """
+        if not self.control.connected:
+            self.login = None
+            return
+
+        status, data = self.control.request("login.get", {}, timeout=LOGIN_TIMEOUT)
+        if status != 200 or not isinstance(data, dict):
+            self.login = None
+            return
+
+        state = str(data.get("state") or "")
+        if state not in ("ok", "pending", "failed"):
+            state = "pending"
+
+        self.login = {
+            "state": state,
+            "uname": str(data.get("uname") or ""),
+            "uid": str(data.get("uid") or ""),
+            "error": str(data.get("error") or ""),
+        }
+
     def status(self) -> dict:
         status = self.supervisor.status()
+        if not status["running"]:
+            self.login = None
         status["name"] = self.name
         status["uid"] = self.uid
         status["uname"] = self.uname
+        status["login"] = self.login
         return status
 
 
@@ -1061,6 +1103,25 @@ def restart_scheduler(accounts: AccountManager, schedule: RestartSchedule) -> No
                 account.logs.append(
                     "warn", "定时重启跳过：该账号正在重新启动中", title="[Console]"
                 )
+
+
+def login_watcher(accounts: AccountManager) -> None:
+    """后台定期询问各任务进程的登录态，刷新后随 ``/api/accounts`` 下发给页面。
+
+    查询放在控制台侧而不是页面侧：页面只读缓存，多个标签页轮询或任务进程重启
+    都不会把请求叠到任务进程上。单个账号查询失败按未知处理，不影响其它账号。
+    """
+    while True:
+        try:
+            targets = list(accounts.accounts.values())
+        except RuntimeError:
+            # 账号清单正在增删，跳过这一轮
+            targets = []
+
+        for account in targets:
+            account.refresh_login()
+
+        time.sleep(LOGIN_CHECK_SECONDS)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1488,6 +1549,7 @@ def main() -> int:
     threading.Thread(
         target=restart_scheduler, args=(accounts, schedule), daemon=True
     ).start()
+    threading.Thread(target=login_watcher, args=(accounts,), daemon=True).start()
 
     server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
     server.daemon_threads = True

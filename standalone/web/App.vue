@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { ElMessage, ElMessageBox, ElTable } from 'element-plus'
 import { CANCELLED_NICK_NAME, SETTING_RANGES, normalizeSetting } from '@/library/utils/constants'
 import { VueDraggable } from 'vue-draggable-plus'
@@ -43,6 +43,14 @@ const error = ref('')
 
 /* ---------------- 账号 ---------------- */
 
+/** 任务进程上报的登录态：ok 已登录、pending 还没取到用户信息、failed 登录失败 */
+interface AccountLogin {
+  state: 'ok' | 'pending' | 'failed'
+  uname: string
+  uid: string
+  error: string
+}
+
 interface AccountView {
   name: string
   uid: string
@@ -52,6 +60,7 @@ interface AccountView {
   startedAt: number | null
   exitCode: number | null
   control: boolean
+  login: AccountLogin | null
 }
 
 const accounts = ref<AccountView[]>([])
@@ -65,6 +74,25 @@ function accountLabel(account: AccountView): string {
 
 const currentAccountLabel = computed(() => {
   return accounts.value.find((item) => item.name === currentAccount.value)?.uname || currentAccount.value
+})
+
+/** 页面标题，也是登录失败提示的前缀基准 */
+const PAGE_TITLE = 'BLTH 配置'
+
+/** 登录失败的账号：页面在后台时也能从浏览器标签上看到，不必切回页面 */
+const failedAccounts = computed(() =>
+  accounts.value.filter((account) => account.login?.state === 'failed'),
+)
+
+watchEffect(() => {
+  const current = failedAccounts.value.find((account) => account.name === currentAccount.value)
+  if (current) {
+    document.title = `⚠ ${accountLabel(current)} 登录失败 - ${PAGE_TITLE}`
+  } else if (failedAccounts.value.length > 0) {
+    document.title = `⚠ ${failedAccounts.value.length} 个账号登录失败 - ${PAGE_TITLE}`
+  } else {
+    document.title = PAGE_TITLE
+  }
 })
 
 /** 当前账号作用域的接口地址 */
@@ -86,6 +114,33 @@ async function loadAccounts(prefer?: string): Promise<void> {
     accountError.value = ''
   } catch (err) {
     accountError.value = `读取账号列表失败：${(err as Error).message}`
+  }
+}
+
+/** 登录态的轮询定时器 */
+let loginTimer: number | undefined
+
+/**
+ * 同步各账号的登录态
+ *
+ * 登录态由控制台后台线程定期向任务进程取得，页面只读缓存：多个标签页同时开着
+ * 也不会把请求叠到任务进程上。
+ */
+async function pollLogins(): Promise<void> {
+  try {
+    const response = await fetch('/api/accounts', { cache: 'no-store' })
+    if (!response.ok) {
+      return
+    }
+    const data = (await response.json()) as { accounts: AccountView[] }
+    const states = new Map(data.accounts.map((item) => [item.name, item.login ?? null]))
+    for (const account of accounts.value) {
+      account.login = states.get(account.name) ?? null
+    }
+  } catch {
+    // 控制台重启期间保留上一次状态
+  } finally {
+    loginTimer = window.setTimeout(pollLogins, 5000)
   }
 }
 
@@ -910,6 +965,7 @@ onMounted(async () => {
   if (currentAccount.value) {
     await selectAccount(currentAccount.value, true)
   }
+  void pollLogins()
   void pollLogs()
   void pollStatus()
   void pollWatch()
@@ -923,6 +979,8 @@ onUnmounted(() => {
   window.clearTimeout(watchTimer)
   window.clearTimeout(paramSaveTimer)
   window.clearTimeout(scheduleTimer)
+  window.clearTimeout(loginTimer)
+  document.title = PAGE_TITLE
 })
 
 /* ---------------- 观看直播进度 ---------------- */
@@ -1485,6 +1543,13 @@ async function runLike(): Promise<void> {
           @click="selectAccount(account.name)"
         >
           <span class="account-tab-label">{{ accountLabel(account) }}</span>
+          <span
+            v-if="account.login?.state === 'failed'"
+            class="account-login-failed"
+            :title="account.login.error || '登录失败，请检查 cookie'"
+          >
+            ⚠
+          </span>
         </div>
       </VueDraggable>
       <div class="account-actions">
@@ -2184,6 +2249,11 @@ async function runLike(): Promise<void> {
 
 .account-tab-label:active {
   cursor: grabbing;
+}
+
+.account-login-failed {
+  margin-left: 4px;
+  color: var(--el-color-danger);
 }
 
 .sortable-ghost {

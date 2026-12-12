@@ -5,7 +5,7 @@ import type LightTask from '@/modules/dailyTasks/liveTasks/medalTasks/lightTask'
 import WatchTask from '@/modules/dailyTasks/liveTasks/medalTasks/watchTask'
 import { useBiliStore, useModuleStore } from '@/stores'
 import type { ModuleConfig, RoomidEntry } from '@/types'
-import { loadModule, runModule } from './runner'
+import { getCriticalError, loadModule, runModule } from './runner'
 
 /**
  * 任务进程与控制台之间的控制通道。
@@ -758,6 +758,31 @@ async function dispatch(action: string, payload: Record<string, any>): Promise<C
 
     case 'medals.set':
       return writeMedalList(payload)
+
+    case 'login.get': {
+      // 登录态只来自 Default_UserInfo：取不到用户信息或明确未登录即视为登录失败，
+      // 控制台据此在配置页面标签上提示。用户信息可能已在上一次刷新时取到，此时
+      // 只认「未登录」这类错误文本，避免网络抖动一类的致命错误一直挂着提示。
+      const userInfo = useBiliStore().userInfo
+      const error = getCriticalError()?.message ?? ''
+      const loggedOut = error.includes('未登录')
+
+      let state: 'ok' | 'pending' | 'failed'
+      if (userInfo?.isLogin && !loggedOut) {
+        state = 'ok'
+      } else if (userInfo || error) {
+        state = 'failed'
+      } else {
+        state = 'pending'
+      }
+
+      return ok({
+        state,
+        uname: userInfo?.uname ?? '',
+        uid: userInfo?.mid ?? 0,
+        error,
+      })
+    }
 
     case 'watch.get':
       return ok(useModuleStore().liveWatchInfo)
