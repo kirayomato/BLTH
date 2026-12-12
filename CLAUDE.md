@@ -107,6 +107,10 @@ Windows 下控制台用 Ctrl+Break 通知任务进程退出，POSIX 下用 SIGTE
 （崩溃栈、Node 自身告警）按文本区分 warn / error。页面默认只显示 info / warn / error，
 筛选只影响显示，不改变记录范围。
 
+终端输出走独立打印线程与有界队列（`print_line` 只入队）：读取任务进程 stdout 的控制台线程
+不能被终端写阻塞——Windows 控制台选中文字会暂停输出，管道也可能很慢，同步打印会把控制响应
+一起堵在后面，表现成页面所有操作一起变慢。队列满时只丢终端显示，日志缓冲不受影响。
+
 配置 JSON：`data/storage.json` 里的 `modules` 子树由任务进程的 store 防抖 watch 落盘；
 控制台改配置时必须先停任务进程再写，避免两边并发覆盖。`cache`/`ui` 不在编辑范围内。
 

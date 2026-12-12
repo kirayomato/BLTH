@@ -962,14 +962,16 @@ async function saveSchedule(): Promise<void> {
 
 onMounted(async () => {
   await loadAccounts()
+  // 头部状态与定时重启都来自控制台本地接口，不必等任务数据加载完；
+  // 否则任务进程慢一步时，页面会一直挂着“正在连接控制台…”
+  void pollLogins()
+  void pollStatus()
+  void pollSchedule()
   if (currentAccount.value) {
     await selectAccount(currentAccount.value, true)
   }
-  void pollLogins()
   void pollLogs()
-  void pollStatus()
   void pollWatch()
-  void pollSchedule()
 })
 
 onUnmounted(() => {

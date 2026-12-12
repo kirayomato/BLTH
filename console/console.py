@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 import re
 import shutil
 import signal
@@ -319,16 +320,29 @@ def write_account_meta(directory: Path, uid: str, uname: str) -> None:
     os.replace(temporary, path)
 
 
-# 终端输出锁：stdout/stderr 两个读取线程与请求线程都会打印，整行加锁避免交错
-PRINT_LOCK = threading.Lock()
+# 终端输出队列：写终端可能被用户选中文字暂停（Windows 控制台）、也可能指向很慢的管道，
+# 在读取任务进程 stdout 的线程里同步写会把控制响应一起堵住，页面操作跟着变慢。
+PRINT_QUEUE: queue.Queue[tuple[str, str, str]] = queue.Queue(maxsize=2000)
 
 
 def print_line(level: str, title: str, text: str) -> None:
-    """把一行日志同时送到控制台终端。
+    """把一行日志放进终端输出队列，由打印线程实际写出。
 
-    终端只是观察窗口：编码表达不了的字符（emoji、生僻字）按替换输出，整行不能丢；
-    stdout 被关闭或指向不可写的管道时直接放弃，不能让打印失败打断读取线程、
-    连带丢掉后续日志。等级只在非 info 时标注，日常日志保持原样。
+    终端只是观察窗口：队列满时丢弃终端显示（日志缓冲仍然完整），
+    保证读取线程永远不因为终端写不动而停下来。
+    """
+    try:
+        PRINT_QUEUE.put_nowait((level, title, text))
+    except queue.Full:
+        pass
+
+
+def _write_terminal(level: str, title: str, text: str) -> None:
+    """实际写终端。只由打印线程调用，因此不需要额外加锁。
+
+    编码表达不了的字符（emoji、生僻字）按替换输出，整行不能丢；
+    stdout 被关闭或指向不可写的管道时直接放弃，不能让打印失败打断打印线程。
+    等级只在非 info 时标注，日常日志保持原样。
     """
     stream = sys.stdout
     if stream is None:
@@ -337,18 +351,24 @@ def print_line(level: str, title: str, text: str) -> None:
     body = f"{title} {text}".strip() if title else text
     line = body if level == "info" else f"[{level.upper()}] {body}"
 
-    with PRINT_LOCK:
+    try:
         try:
-            try:
-                stream.write(line + "\n")
-            except UnicodeEncodeError:
-                codec = getattr(stream, "encoding", None) or "utf-8"
-                stream.write(
-                    line.encode(codec, "replace").decode(codec, "replace") + "\n"
-                )
-            stream.flush()
-        except (OSError, ValueError):
-            pass
+            stream.write(line + "\n")
+        except UnicodeEncodeError:
+            codec = getattr(stream, "encoding", None) or "utf-8"
+            stream.write(line.encode(codec, "replace").decode(codec, "replace") + "\n")
+        stream.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def _printer_worker() -> None:
+    while True:
+        level, title, text = PRINT_QUEUE.get()
+        try:
+            _write_terminal(level, title, text)
+        finally:
+            PRINT_QUEUE.task_done()
 
 
 def format_when(timestamp: float) -> str:
@@ -1493,6 +1513,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    threading.Thread(target=_printer_worker, daemon=True).start()
+
     parser = argparse.ArgumentParser(description="BLTH 独立运行版 Web 控制台")
     parser.add_argument(
         "--node", default=shutil.which("node") or "node", help="Node 可执行文件"
