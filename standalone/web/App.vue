@@ -1421,16 +1421,14 @@ function likePercent(row: LikeRoomCandidate): number {
 const NOFACE_AVATAR = '//i0.hdslb.com/bfs/face/member/noface.jpg'
 
 /**
- * 头像地址：经控制台转发，只暴露同源地址
+ * 头像地址：接口给的是协议相对形式，补成 https 后直连图床
  *
- * B 站图床对来自本页面的 Referer 返回 403，也不给 CORS 头，浏览器直连取不到；
- * 控制台带上正常站点 Referer 取回并缓存，接口可能给的协议相对形式也在这里补全。
+ * 页面设了 no-referrer，图床不会因本机 Referer 返回 403。
  */
 function avatarUrl(row: { avatar: string }): string {
   const src = row.avatar
   if (!src) return ''
-  const url = src.startsWith('//') ? `https:${src}` : src
-  return `/api/avatar?url=${encodeURIComponent(url)}`
+  return src.startsWith('//') ? `https:${src}` : src
 }
 
 /** 亲密度储蓄已满的勋章不可勾选 */

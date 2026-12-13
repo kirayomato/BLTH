@@ -50,12 +50,10 @@ BLTH_PROBE=1 node dist-standalone/blth-standalone.mjs  # 仅检查登录态，�
 `/api/like`、`/api/watch`）由控制台经 **stdin/stdout 单行 JSON 控制通道** 转发给子进程：控制台从 stdin 写请求，
 任务进程把响应写成 stdout 上带 `\u001eBLTHCTL` 前缀的单行 JSON，其余行按普通日志处理。
 控制台按请求 id 匹配挂起请求，重启时会把挂起请求立刻作废，避免旧进程的响应串到新进程。
-`/api/status`、`/api/logs`、`/api/restart`、`/api/avatar` 与静态页由控制台自己处理。
+`/api/status`、`/api/logs`、`/api/restart` 与静态页由控制台自己处理。
 
-头像走 `/api/avatar?url=...` 由控制台代为取回：B 站图床对来自本机页面的 Referer 返回
-403 且不带 CORS 头，浏览器直连取不到。控制台只代理 `hdslb.com` / `bilibili.com`
-（含子域），带 `Referer: https://www.bilibili.com/` 请求，内存缓存 300 条并按
-`max-age=86400` 让浏览器自行缓存；取不到时返回 502，页面显示成默认头像，不影响其它功能。
+头像由页面直连 B 站图床：配置页设了 `no-referrer`，不带本机 Referer 就不会被图床
+403 拒绝。加载失败时显示成默认头像，不影响其它功能。
 
 粉丝勋章名单（`medals.get` / `medals.set`）读的是任务进程里 `biliStore.filteredFansMedals`
 的快照，一份数据同时提供白/黑名单（`roomidList`）与优先名单（`roomidList2`）的编辑：
