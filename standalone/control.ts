@@ -1,7 +1,7 @@
 import Logger from '@/library/logger'
 import { CANCELLED_NICK_NAME } from '@/library/utils'
 import { SETTING_RANGES, normalizeSetting } from '@/library/utils/constants'
-import type LightTask from '@/modules/dailyTasks/liveTasks/medalTasks/lightTask'
+import LightTask from '@/modules/dailyTasks/liveTasks/medalTasks/lightTask'
 import WatchTask from '@/modules/dailyTasks/liveTasks/medalTasks/watchTask'
 import { useBiliStore, useModuleStore } from '@/stores'
 import type { ModuleConfig, RoomidEntry } from '@/types'
@@ -26,6 +26,8 @@ const WATCH_MODULE_NAME = 'DailyTask_LiveTask_WatchTask'
 const WATCH_TASK_ID = 'DailyTasks.LiveTasks.medalTasks.watch'
 /** 延迟重启观看任务的定时器；重复点击只保留一份 */
 let watchRestartTimer: number | undefined
+/** 是否正在重载勋章并重启点亮熄灭勋章模块 */
+let lightRestarting = false
 
 const logger = new Logger('Control')
 
@@ -614,6 +616,55 @@ function restartWatch(): ControlReply {
   return ok({ restartAt: Date.now() + delayMs })
 }
 
+/**
+ * 重新获取粉丝勋章，并重启点赞与弹幕所在的点亮熄灭勋章模块。
+ *
+ * 勋章名单是启动时的快照，运行中新增关注、改名、熄灭都不会同步；点赞候选与
+ * 弹幕名单都取自这份快照，所以重载后必须换实例重跑，让两边用上新数据。
+ * 旧实例先 stop()，其点赞/弹幕循环在下一个检查点退出，不会与新实例并发发请求。
+ */
+async function restartLight(): Promise<ControlReply> {
+  const old = getLightTask()
+  if (!old) {
+    return fail(500, '点亮熄灭勋章模块未加载')
+  }
+  if (!medalTasksConfig().light.enabled) {
+    return fail(409, '点亮熄灭勋章开关未打开')
+  }
+  if (lightRestarting) {
+    return fail(409, '正在重启点亮熄灭勋章模块，请稍后')
+  }
+
+  lightRestarting = true
+  try {
+    old.stop()
+    logger.log('点亮熄灭勋章模块已停止，正在重新获取粉丝勋章')
+
+    try {
+      // force=true 绕过「今天已获取过」的判断，直接拉一份最新快照；
+      // rerunModule 会先清掉旧实例的下次排期，避免重载后两套定时器并存
+      await useModuleStore().rerunModule('Default_FansMedals', true)
+      logger.log('粉丝勋章已重新获取')
+    } catch (error) {
+      // 拉取失败时沿用旧快照，仍继续重启，让点赞/弹幕至少能跑起来
+      logger.error(`重新获取粉丝勋章失败，沿用当前快照：${messageOf(error)}`)
+    }
+
+    // 换成新实例，避开 runner 对旧实例的占用判断；旧实例已被 stop() 标记退出
+    const fresh = loadModule(LightTask, LIKE_MODULE_NAME)
+    if (fresh) {
+      void runModule(LIKE_MODULE_NAME, fresh)
+      logger.log('点亮熄灭勋章模块已重启')
+    } else {
+      logger.warn('点亮熄灭勋章开关已关闭或模块未启用，未启动新实例')
+    }
+
+    return ok({ restarted: Boolean(fresh) })
+  } finally {
+    lightRestarting = false
+  }
+}
+
 /* ---------------- 粉丝勋章名单 ---------------- */
 
 /** 名单编辑用的直播间行，字段与网页版的 MedalRow 一致 */
@@ -789,6 +840,9 @@ async function dispatch(action: string, payload: Record<string, any>): Promise<C
 
     case 'watch.restart':
       return restartWatch()
+
+    case 'light.restart':
+      return restartLight()
 
     default:
       return fail(404, `未知操作 ${action}`)

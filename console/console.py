@@ -117,9 +117,10 @@ PROXY_POST = {
     "like": "like.set",
     "medals": "medals.set",
     "watch": "watch.restart",
+    "light": "light.restart",
 }
-# 需要逐个探测直播间的操作，耗时与房间数成正比
-LONG_ACTIONS = {"like.get"}
+# 需要逐个探测直播间或分页拉取勋章的操作，耗时与房间/页数成正比
+LONG_ACTIONS = {"like.get", "light.restart"}
 
 # 识别账号身份时请求 B 站接口所需的头
 BILI_REFERER = "https://www.bilibili.com/"

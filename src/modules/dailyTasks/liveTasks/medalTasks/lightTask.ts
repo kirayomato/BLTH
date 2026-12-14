@@ -13,8 +13,15 @@ import type {
 } from './types'
 import type { LiveData } from '@/library/bili-api/data'
 
+interface LightStopSignal {
+  stopped: boolean
+}
+
 class LightTask extends MedalModule {
   config = this.medalTasksConfig.light
+
+  /** 当前一轮的停止信号，由 stop() 置位；新的一轮运行会换成新信号 */
+  private currentSignal: LightStopSignal = { stopped: false }
 
   /** 每日点赞提示阈值（只统计已点亮的勋章；给未点亮勋章的点赞不计数。达到后仅提示，不再限制点赞） */
   private static readonly DAILY_LIKE_LIMIT = 5000
@@ -52,6 +59,25 @@ class LightTask extends MedalModule {
 
   set status(s: ModuleStatusTypes) {
     useModuleStore().moduleStatus.DailyTasks.LiveTasks.medalTasks.light = s
+  }
+
+  /**
+   * 停止当前一轮任务。
+   *
+   * 置位停止信号让各执行循环在下一个检查点退出；清掉本轮的定时器，
+   * 避免旧实例在退出后又排下一轮或触发自动点赞。配置不改动，由新实例接着用。
+   */
+  public stop(): void {
+    this.currentSignal.stopped = true
+    if (this.nextRunTimer !== undefined) {
+      clearTimeout(this.nextRunTimer)
+      this.nextRunTimer = undefined
+    }
+    if (this.autoLikeTimer !== undefined) {
+      clearTimeout(this.autoLikeTimer)
+      this.autoLikeTimer = undefined
+    }
+    this.status = ''
   }
 
   /**
@@ -231,6 +257,7 @@ class LightTask extends MedalModule {
 
     this.logger.log(`开始检查 ${medals.length} 个直播间是否可以点赞`)
     for (const medal of medals) {
+      if (this.currentSignal.stopped) break
       if (!this.config.likeEnabled) {
         this.logger.log('点赞开关已关闭，停止检查点赞列表')
         break
@@ -416,6 +443,7 @@ class LightTask extends MedalModule {
     try {
       // 先刷新粉丝勋章，后面探测候选、执行点赞用的都是最新数据
       await this.reloadFansMedals()
+      if (this.currentSignal.stopped) return
 
       this.checkedRooms = []
 
@@ -553,7 +581,7 @@ class LightTask extends MedalModule {
 
     // 2. 按批次执行：每批都跑满 12 轮，每轮跑之前重新确认房间状态与任务进度
     for (const batch of batchList) {
-      if (!this.config.likeEnabled || this.config._likeStopped) break
+      if (this.currentSignal.stopped || !this.config.likeEnabled || this.config._likeStopped) break
       let n = batch.length
       this.logger.log(
         `点赞列表(${batch.length}): ${batch.map((medal) => medal.anchor_info.nick_name)}`,
@@ -561,9 +589,10 @@ class LightTask extends MedalModule {
       batch.reverse()
 
       for (let j = 0; j < LightTask.LIKE_ROUNDS; j++) {
-        if (n === 0) break
+        if (n === 0 || this.currentSignal.stopped) break
         if (!this.config.likeEnabled || this.config._likeStopped) break
         for (let i = n - 1; i >= 0; i--) {
+          if (this.currentSignal.stopped) break
           if (!this.config.likeEnabled) {
             this.logger.log('点赞开关已关闭，停止点赞任务')
             break
@@ -689,13 +718,14 @@ class LightTask extends MedalModule {
 
     // 2. 按批次执行：每批都跑满12轮
     for (const batch of batchList) {
-      if (!this.config.danmuEnabled) break;
+      if (this.currentSignal.stopped || !this.config.danmuEnabled) break;
       let n = batch.length;
       this.logger.log(`发送弹幕列表(${batch.length}): ${batch.map(medal => medal.anchor_info.nick_name)}`)
       batch.reverse();
       for (let j = 0; j < 12; j++) {
-        if (!this.config.danmuEnabled) break;
+        if (this.currentSignal.stopped || !this.config.danmuEnabled) break;
         for (let i = n - 1; i >= 0; i--) {
+          if (this.currentSignal.stopped) break
           if (!this.config.danmuEnabled) {
             this.logger.log('弹幕开关已关闭，停止发送弹幕任务')
             break
@@ -762,12 +792,15 @@ class LightTask extends MedalModule {
 
   public async run(): Promise<void> {
     this.logger.log('点亮熄灭勋章模块开始运行')
+    this.currentSignal = { stopped: false }
 
     if (!(await this.waitForFansMedals())) {
       this.logger.error('粉丝勋章数据不存在，不执行点亮熄灭勋章任务')
       this.status = 'error'
       return
     }
+    // 等待勋章期间可能被 stop()，此时不再启动弹幕与点赞检查
+    if (this.currentSignal.stopped) return
 
     this.status = 'running'
     const fansMedals = this.getMedals()
@@ -796,6 +829,10 @@ class LightTask extends MedalModule {
     }
 
     await Promise.allSettled(tasks)
+
+    // 被 stop() 打断的这一轮不算完成：不写完成时间、不改状态、不排下一轮，
+    // 这些收尾统一交给接手的新实例
+    if (this.currentSignal.stopped) return
 
     this.config._lastCompleteTime = tsm()
     this.status = 'done'

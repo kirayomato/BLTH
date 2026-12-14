@@ -162,6 +162,7 @@ async function selectAccount(name: string, force = false): Promise<void> {
   medalIsWhiteList.value = false
   likeCandidates.value = []
   likeSelection.value = []
+  lightRestarting.value = false
   liveWatchInfo.value = null
   tasks.value = []
   params.value = []
@@ -835,6 +836,37 @@ async function restartWatchTask(): Promise<void> {
     } else {
       watchRestarting.value = false
     }
+  }
+}
+
+const lightRestarting = ref(false)
+
+async function restartLightTask(): Promise<void> {
+  if (lightRestarting.value) return
+
+  try {
+    await ElMessageBox.confirm(
+      '会停止当前账号的点赞与弹幕任务，重新获取粉丝勋章后按新名单重跑。其它任务不受影响；今天已完成的任务仍由完成标记挡住。',
+      '重载勋章并重启点赞/弹幕',
+      { type: 'warning', confirmButtonText: '重载并重启', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+
+  lightRestarting.value = true
+  try {
+    const response = await fetch(accountEndpoint('light'), { method: 'POST' })
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string }
+      throw new Error(data.error ?? `HTTP ${response.status}`)
+    }
+    ElMessage.success('正在重载粉丝勋章并重启点赞/弹幕，进度见运行日志')
+    await load()
+  } catch (err) {
+    ElMessage.error(`重载勋章并重启失败：${(err as Error).message}`)
+  } finally {
+    lightRestarting.value = false
   }
 }
 
@@ -1578,7 +1610,7 @@ async function runLike(): Promise<void> {
     <header class="header">
       <div class="header-text">
         <h1>BLTH 配置</h1>
-        <p class="hint">此处可调整任务开关、观看时长与少量开关型参数；其余任务参数（投币数量、弹幕列表、房间名单）在页面底部的「配置 JSON」中修改。改动即时生效；只重跑观看直播用该任务的【停止并重启观看】，停止全部任务并按新配置从头重跑用【重新启动该账号】，或用下方【定时重启】按固定间隔自动重跑</p>
+        <p class="hint">此处可调整任务开关、观看时长与少量开关型参数；其余任务参数（投币数量、弹幕列表、房间名单）在页面底部的「配置 JSON」中修改。改动即时生效；点了勋章名单想让点赞/弹幕立刻按新名单跑用【点亮熄灭勋章】的【重载勋章并重启】，只重跑观看直播用【观看直播】的【停止并重启观看】，停止全部任务并按新配置从头重跑用【重新启动该账号】，或用下方【定时重启】按固定间隔自动重跑</p>
         <p class="hint process-status" :class="{ stopped: processStatus && !processStatus.running }">
           {{ statusText }}
         </p>
@@ -2067,6 +2099,17 @@ async function runLike(): Promise<void> {
           />
           <span class="label">{{ task.label }}</span>
           <span v-if="task.hint" class="task-hint">{{ task.hint }}</span>
+          <el-button
+            v-if="task.id === 'DailyTasks.LiveTasks.medalTasks.light'"
+            type="primary"
+            plain
+            size="small"
+            :loading="lightRestarting"
+            :disabled="!task.enabled || !processStatus?.running"
+            @click="restartLightTask"
+          >
+            重载勋章并重启
+          </el-button>
           <el-button
             v-if="task.id === 'DailyTasks.LiveTasks.medalTasks.watch'"
             type="warning"
